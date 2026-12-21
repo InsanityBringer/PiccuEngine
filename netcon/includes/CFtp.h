@@ -74,11 +74,7 @@
 #define FTP_STATE_CANT_WRITE_FILE	15
 #define FTP_STATE_STARTUP				16
 
-#ifdef __LINUX__
-extern int FTPObjThread( void * obj );
-#else
-extern void FTPObjThread( void * obj );
-#endif
+#include <thread>
 
 class CFtpGet
 {
@@ -109,7 +105,7 @@ protected:
 	unsigned int m_State;
 
 	bool m_Aborting;
-	bool m_Aborted;
+	std::thread m_Thread;
 
 	char m_szUserName[100];
 	char m_szPassword[100];

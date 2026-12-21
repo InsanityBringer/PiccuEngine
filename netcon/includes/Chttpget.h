@@ -36,6 +36,8 @@
 
 #define MAX_URL_LEN	300
 
+#include <thread>
+
 class ChttpGet
 {
 public:
@@ -49,7 +51,6 @@ public:
 	unsigned int GetTotalBytes();
 	void AbortGet();
 	void WorkerThread();
-	bool m_Aborted;
 
 protected:
 	int ConnectSocket();
@@ -70,6 +71,7 @@ protected:
 	char m_szFilename[_MAX_PATH];
 	
 	bool m_Aborting;
+	std::thread m_Thread;
 
 
 	SOCKET m_DataSock;
