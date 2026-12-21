@@ -24,6 +24,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <system_error>
 #ifdef WIN32
 #include <wininet.h>
 #endif
@@ -64,28 +65,14 @@ int http_gethostbynameworker(void *parm);
 
 int http_Asyncgethostbyname(unsigned int *ip,int command, char *hostname);
 
-#ifndef __LINUX__
-void HTTPObjThread( void * obj )
-#else
-int HTTPObjThread( void * obj )
-#endif
-{
-	((ChttpGet *)obj)->WorkerThread();
-	((ChttpGet *)obj)->m_Aborted = true;
-	//OutputDebugString("http transfer exiting....\n");
-
-	#ifdef __LINUX__
-	return 0;
-	#endif
-}
-
 void ChttpGet::AbortGet()
 {
 #ifdef WIN32
 	OutputDebugString("Aborting....\n");
 #endif
 	m_Aborting = true;
-	while(!m_Aborted) Sleep(50); //Wait for the thread to end
+	if(m_Thread.joinable())
+		m_Thread.join(); //Wait for the thread to end
 #ifdef WIN32
 	OutputDebugString("Aborted....\n");
 #endif
@@ -191,7 +178,6 @@ void ChttpGet::GetFile(const char *URL,const char *localfile)
 	m_iBytesTotal = 0;
 	m_State = HTTP_STATE_STARTUP;;
 	m_Aborting = false;
-	m_Aborted = false;
 
 	strncpy(m_URL,URL,MAX_URL_LEN-1);
 	m_URL[MAX_URL_LEN-1] = 0;
@@ -204,36 +190,31 @@ void ChttpGet::GetFile(const char *URL,const char *localfile)
 	}
 	
 	PrepSocket(URL);
-
-#ifdef WIN32
-	if(0==_beginthread(HTTPObjThread,0,this))
+	if(m_State != HTTP_STATE_STARTUP)
 	{
-		m_State = HTTP_STATE_INTERNAL_ERROR;
-		return;
-	}
-#elif defined(__LINUX__)
-//	pthread_t thread;
-    SDL_Thread *thread;
-
-	if(!inet_LoadThreadLib())
-	{
-		m_State = HTTP_STATE_INTERNAL_ERROR;
+		fclose(LOCALFILE);
 		return;
 	}
 
-//	if(df_pthread_create(&thread,NULL,HTTPObjThread,this)!=0)
-    thread = SDL_CreateThread(HTTPObjThread, this);
-    if (thread == NULL)
+	try
 	{
-		m_State = HTTP_STATE_INTERNAL_ERROR;
-		return;
+		m_Thread = std::thread(&ChttpGet::WorkerThread, this);
 	}
-#endif
+	catch(const std::system_error &)
+	{
+		fclose(LOCALFILE);
+		m_State = HTTP_STATE_INTERNAL_ERROR;
+	}
 }
 
 
 ChttpGet::~ChttpGet()
 {
+	//The thread uses this object, so it has to end first
+	m_Aborting = true;
+	if(m_Thread.joinable())
+		m_Thread.join();
+
 	if(m_DataSock != INVALID_SOCKET)
 	{
 		shutdown(m_DataSock,2);
@@ -260,6 +241,8 @@ unsigned int ChttpGet::GetTotalBytes()
 	return m_iBytesTotal;
 }
 
+//Whoever is watching m_State may use the file or delete this object as soon as the transfer
+//is over, so be done with the file before setting the final state.
 void ChttpGet::WorkerThread()
 {
 #ifdef WIN32
@@ -272,20 +255,25 @@ void ChttpGet::WorkerThread()
 	hInternetSession = InternetOpen("Descent3", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
 	if (!hInternetSession)
 	{
-		m_State = HTTP_STATE_UNKNOWN_ERROR;
 		fclose(LOCALFILE);
+		m_State = HTTP_STATE_UNKNOWN_ERROR;
 		return;
 	}
+
+	//The menus wait for this thread, so don't let a site that never answers hold it up for long
+	DWORD dwTimeout = 10000;
+	InternetSetOption(hInternetSession, INTERNET_OPTION_CONNECT_TIMEOUT, &dwTimeout, sizeof(dwTimeout));
+	InternetSetOption(hInternetSession, INTERNET_OPTION_RECEIVE_TIMEOUT, &dwTimeout, sizeof(dwTimeout));
 
 	hURL = InternetOpenUrl(hInternetSession, m_URL, NULL, 0, 0, 0);
 	if (!hURL)
 	{
 		DWORD err = GetLastError();
+		InternetCloseHandle(hInternetSession);
+		fclose(LOCALFILE);
 		m_State = err == ERROR_INTERNET_NAME_NOT_RESOLVED ? HTTP_STATE_HOST_NOT_FOUND :
 			err == ERROR_INTERNET_CANNOT_CONNECT ? HTTP_STATE_CANT_CONNECT :
 			err == ERROR_FILE_NOT_FOUND ? HTTP_STATE_FILE_NOT_FOUND : HTTP_STATE_UNKNOWN_ERROR;
-		InternetCloseHandle(hInternetSession);
-		fclose(LOCALFILE);
 		return;
 	}
 
@@ -294,20 +282,19 @@ void ChttpGet::WorkerThread()
 	DWORD dwStatusCodeSize = sizeof(dwStatusCode);
 	if (!HttpQueryInfo(hURL, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &dwStatusCode, &dwStatusCodeSize, NULL))
 	{
-		DWORD err = GetLastError();
-		m_State = HTTP_STATE_UNKNOWN_ERROR;
 		InternetCloseHandle(hURL);
 		InternetCloseHandle(hInternetSession);
 		fclose(LOCALFILE);
+		m_State = HTTP_STATE_UNKNOWN_ERROR;
 		return;
 	}
 
 	if (dwStatusCode != 200)
 	{
-		m_State = dwStatusCode == 404 ? HTTP_STATE_FILE_NOT_FOUND : HTTP_STATE_UNKNOWN_ERROR;
 		InternetCloseHandle(hURL);
 		InternetCloseHandle(hInternetSession);
 		fclose(LOCALFILE);
+		m_State = dwStatusCode == 404 ? HTTP_STATE_FILE_NOT_FOUND : HTTP_STATE_UNKNOWN_ERROR;
 		return;
 	}
 
@@ -321,22 +308,22 @@ void ChttpGet::WorkerThread()
 
 	for (; dwBytesRead > 0;)
 	{
-		if (!InternetReadFile(hURL, buf, (DWORD)sizeof(buf), &dwBytesRead))
+		if (m_Aborting || !InternetReadFile(hURL, buf, (DWORD)sizeof(buf), &dwBytesRead))
 		{
 			DWORD err = GetLastError();
 			mprintf((0,"InternetReadFile error %d\n", err));
-			m_State = HTTP_STATE_RECV_FAILED;
 			InternetCloseHandle(hURL);
 			InternetCloseHandle(hInternetSession);
 			fclose(LOCALFILE);
+			m_State = HTTP_STATE_RECV_FAILED;
 			return;
 		}
 		if (fwrite(buf, 1, dwBytesRead, LOCALFILE) != dwBytesRead)
 		{
-			m_State = HTTP_STATE_CANT_WRITE_FILE;
 			InternetCloseHandle(hURL);
 			InternetCloseHandle(hInternetSession);
 			fclose(LOCALFILE);
+			m_State = HTTP_STATE_CANT_WRITE_FILE;
 			return;
 		}
 		m_iBytesIn += dwBytesRead;
@@ -345,8 +332,8 @@ void ChttpGet::WorkerThread()
 	InternetCloseHandle(hURL);
 	InternetCloseHandle(hInternetSession);
 
-	m_State = HTTP_STATE_FILE_RECEIVED;
 	fclose(LOCALFILE);
+	m_State = HTTP_STATE_FILE_RECEIVED;
 #else
 	char szCommand[1000];
 	char *p;

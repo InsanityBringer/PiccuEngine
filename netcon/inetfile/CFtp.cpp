@@ -25,11 +25,11 @@ typedef int socklen_t;
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <system_error>
 
 #ifdef __LINUX__
 //sorry, I'm lazy, I guess we could copy the defines
 //that we need to transalte winsock->linux into this header...but no need to now
-#include "SDL_thread.h"
 #include "inetgetfile.h"
 #endif
 
@@ -39,23 +39,34 @@ typedef int socklen_t;
 
 #include "CFtp.h"
 
-#ifdef __LINUX__
-int FTPObjThread( void * obj )
-#else
-void FTPObjThread( void * obj )
-#endif
+static void CloseSocket(SOCKET &sock)
 {
-	((CFtpGet *)obj)->WorkerThread();
-	#ifdef __LINUX__
-	return 0;
-	#endif
+	if(sock == INVALID_SOCKET)
+		return;
+	shutdown(sock,2);
+#ifndef __LINUX__
+	closesocket(sock);
+#else
+	close(sock);
+#endif
+	sock = INVALID_SOCKET;
 }
 
 void CFtpGet::AbortGet()
 {
 	m_Aborting = true;
-	while(!m_Aborted) ; //Wait for the thread to end
-	fclose(LOCALFILE);
+	//Closing the sockets gets the thread out of any call it's waiting in
+	CloseSocket(m_ListenSock);
+	CloseSocket(m_DataSock);
+	CloseSocket(m_ControlSock);
+	if(m_Thread.joinable())
+		m_Thread.join(); //Wait for the thread to end
+	CloseSocket(m_DataSock); //The server may have connected just now
+	if(LOCALFILE)
+	{
+		fclose(LOCALFILE);
+		LOCALFILE = NULL;
+	}
 }
 
 CFtpGet::CFtpGet(const char *URL, const char *localfile, const char *Username,const char *Password)
@@ -69,7 +80,6 @@ CFtpGet::CFtpGet(const char *URL, const char *localfile, const char *Username,co
 	m_iBytesIn = 0;
 	m_iBytesTotal = 0;
 	m_Aborting = false;
-	m_Aborted = false;
 
 	LOCALFILE = fopen(localfile,"wb");
 	if(NULL == LOCALFILE)
@@ -183,67 +193,24 @@ CFtpGet::CFtpGet(const char *URL, const char *localfile, const char *Username,co
 	}
 	//At this point we should have a nice host,dir and filename
 
-#ifdef WIN32	
-	if(0==_beginthread(FTPObjThread,0,this))
-	{
-		m_State = FTP_STATE_INTERNAL_ERROR;
-		return;
-	}
-#elif defined(__LINUX__)
-//	pthread_t thread;
-
-    SDL_Thread *thread;
-
-	if(!inet_LoadThreadLib())
-	{
-		m_State = FTP_STATE_INTERNAL_ERROR;
-		return;
-	}
-
-//	if(df_pthread_create(&thread,NULL,FTPObjThread,this)!=0)
-    thread = SDL_CreateThread(FTPObjThread, this);
-    if (thread == NULL)
-	{
-		m_State = FTP_STATE_INTERNAL_ERROR;
-		return;
-	}
-#endif
+	//The thread sets the state from here on
 	m_State = FTP_STATE_CONNECTING;
+	try
+	{
+		m_Thread = std::thread(&CFtpGet::WorkerThread, this);
+	}
+	catch(const std::system_error &)
+	{
+		m_State = FTP_STATE_INTERNAL_ERROR;
+	}
 }
 
 
 
 CFtpGet::~CFtpGet()
 {
-	if(m_ListenSock != INVALID_SOCKET)
-	{
-		shutdown(m_ListenSock,2);
-		#ifndef __LINUX__
-		closesocket(m_ListenSock);
-		#else
-		close(m_ListenSock);
-		#endif
-	}
-	if(m_DataSock != INVALID_SOCKET)
-	{
-		shutdown(m_DataSock,2);
-		#ifndef __LINUX__
-		closesocket(m_DataSock);
-		#else
-		close(m_DataSock);
-		#endif
-	}
-	if(m_ControlSock != INVALID_SOCKET)
-	{
-		shutdown(m_ControlSock,2);
-		#ifndef __LINUX__
-		closesocket(m_ControlSock);
-		#else
-		close(m_ControlSock);
-		#endif
-	}
-
-
+	//The thread uses this object, so it has to end first
+	AbortGet();
 }
 
 //Returns a value to specify the status (ie. connecting/connected/transferring/done)
@@ -279,11 +246,6 @@ void CFtpGet::WorkerThread()
 		return;
 	}
 	GetFile();
-
-	//We are all done now, and state has the current state.
-	m_Aborted = true;
-	
-
 }
 
 unsigned int CFtpGet::GetFile()
@@ -345,11 +307,7 @@ unsigned int CFtpGet::GetFile()
 
 	m_DataSock = accept(m_ListenSock, NULL,NULL);//(SOCKADDR *)&sockaddr,&iAddrLength); 
 	// Close the listen socket
-#ifndef __LINUX__
-	closesocket(m_ListenSock);
-#else
-	close(m_ListenSock);
-#endif
+	CloseSocket(m_ListenSock);
 	if (m_DataSock == INVALID_SOCKET)
 	{
 		int iWinsockErr = WSAGetLastError();
@@ -618,6 +576,7 @@ unsigned int CFtpGet::ReadDataChannel()
     	}
 	}while (nBytesRecv > 0);
 	fclose(LOCALFILE);							
+	LOCALFILE = NULL;
 	// Close the file and check for error returns.
 	if (nBytesRecv == SOCKET_ERROR)
 	{ 
@@ -648,9 +607,10 @@ void CFtpGet::FlushControlChannel()
 	FD_ZERO(&read_fds);
 	FD_SET(m_ControlSock,&read_fds);    
 	
-	while(select(m_ControlSock+1,&read_fds,NULL,NULL,&timeout))
+	while(select(m_ControlSock+1,&read_fds,NULL,NULL,&timeout) > 0)
 	{
-		recv(m_ControlSock,flushbuff,1,0);
+		if(recv(m_ControlSock,flushbuff,1,0) <= 0)
+			break;
 	}
 
 }
