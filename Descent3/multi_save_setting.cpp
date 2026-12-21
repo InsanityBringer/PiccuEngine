@@ -65,6 +65,8 @@ int MultiSaveSettings(char* filename)
 	cf_WriteString(cf, szoutput);
 	sprintf(szoutput, "DIFFICULTY\t%d", Netgame.difficulty);
 	cf_WriteString(cf, szoutput);
+	sprintf(szoutput, "LEGACYCLIENTS\t%s", (Netgame.flags & NF_NO_LEGACY_CLIENTS) ? "FALSE" : "TRUE");
+	cf_WriteString(cf, szoutput);
 
 	for (i = 0; i < MAX_OBJECT_IDS; i++)
 	{
@@ -261,6 +263,13 @@ int MultiLoadSettings(char* filename)
 			Netgame.difficulty = atoi(tokval);
 			if ((Netgame.difficulty > 4) || (Netgame.difficulty < 0))
 				Netgame.difficulty = 0;
+		}
+		else if (strcmpi(toklabel, "LEGACYCLIENTS") == 0)
+		{
+			if (strcmpi(tokval, "true") == 0)
+				Netgame.flags &= ~NF_NO_LEGACY_CLIENTS;
+			else
+				Netgame.flags |= NF_NO_LEGACY_CLIENTS;
 		}
 		else
 		{

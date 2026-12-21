@@ -19,6 +19,7 @@
 #include "args.h"
 #include "multi.h"
 #include "multi_server.h"
+#include "multi_legacy.h"
 #include "player.h"
 #include "game.h"
 #include "mono.h"
@@ -397,6 +398,16 @@ void MultiSendDoneObjects(int slot)
 	int count = 0;
 
 	mprintf((0, "Sending done objects\n"));
+
+	// 1.4 checks its level by itself, and doesn't know about the salt
+	if (MultiClientIsLegacy(slot))
+	{
+		size = START_DATA(MP_DONE_OBJECTS, data, &count);
+		END_DATA(count, data, size);
+
+		nw_SendReliable(NetPlayers[slot].reliable_socket, data, count);
+		return;
+	}
 
 	// Take the level checksum and clone it.
 	MD5* playermd5 = Level_md5->Clone();

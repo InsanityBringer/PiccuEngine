@@ -154,6 +154,7 @@ struct network_game
 #define NF_ALLOW_MLOOK			0x10000	//Allow mouse lookers
 #define NF_TRACK_RANK			0x20000 // Track rankings for PXO
 #define NF_COOP					0x40000	// This game is a cooperative game
+#define NF_NO_LEGACY_CLIENTS	0x80000	// The host doesn't want players that use the 1.4 release
 
 
 struct netgame_info

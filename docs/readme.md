@@ -13,6 +13,7 @@ Piccu Engine provides the following features:
 - Faster iteration when many missions are present.
 - Smoother UI (FPS limit raised to 60)
 - OpenAL sound system with no crackling and environment reverb support.
+- Multiplayer with the original 1.4 release, both as a client and as a server. A host can keep 1.4 players out by turning off "Allow 1.4 players" in the multiplayer options, or with AllowLegacyClients=0 in a dedicated server's config file, below any MultiSettingsFile line. The server can't check that 1.4 players have unmodified levels and ships, as it does for 1.5 players.
 - text scaling for the HUD. 
 - Many bugfixes
 

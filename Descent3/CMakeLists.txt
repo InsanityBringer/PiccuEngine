@@ -78,6 +78,7 @@ SET (MAIN_SOURCES
 		Descent3/multi_client.h
 		Descent3/multi_dll_mgr.h
 		Descent3/multi_external.h
+		Descent3/multi_legacy.h
 		Descent3/multi_save_settings.h
 		Descent3/multi_server.h
 		Descent3/multi_ui.h
@@ -218,6 +219,7 @@ SET (MAIN_SOURCES
 		Descent3/multi_client.cpp
 		Descent3/multi_connect.cpp
 		Descent3/multi_dll_mgr.cpp
+		Descent3/multi_legacy.cpp
 		Descent3/multi_save_setting.cpp
 		Descent3/multi_server.cpp
 		Descent3/multi_ui.cpp

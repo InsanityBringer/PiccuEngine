@@ -25,6 +25,7 @@
 #include <errno.h>
 
 #include "LoadLevel.h"
+#include "multi_legacy.h"
 
 #include "CFILE.H"
 
@@ -473,6 +474,7 @@ int ReadObject(CFILE* ifile, object* objp, int handle, int fileversion)
 	AppendToLevelChecksum(objp->pos.x);
 	AppendToLevelChecksum(objp->pos.y);
 	AppendToLevelChecksum(objp->pos.z);
+	LegacyChecksumAddPosition(&objp->pos);
 
 	objp->contains_type = cf_ReadByte(ifile);
 	objp->contains_id = cf_ReadByte(ifile);
@@ -1393,6 +1395,7 @@ int ReadRoom(CFILE* ifile, room* rp, int version)
 
 		// Update checksum
 		AppendToLevelChecksum(rp->verts[i]);
+		LegacyChecksumAddPosition(&rp->verts[i]);
 
 	}
 
@@ -1414,6 +1417,9 @@ int ReadRoom(CFILE* ifile, room* rp, int version)
 		// differences between cpu architectures having different internal precision
 		// models for floating point. Instead we took the face verts into account above.
 		t = ComputeFaceNormal(rp, i);
+
+		// 1.4 did use the normal
+		LegacyChecksumAddFace(rp, i);
 
 		//Check for bad normal
 		if (!t)
@@ -1854,6 +1860,7 @@ void ReadTerrainHeightChunk(CFILE* fp, int version)
 		{
 			Terrain_seg[i].ypos = byte_vals[i];
 			AppendToLevelChecksum(Terrain_seg[i].ypos);
+			LegacyChecksumAddHeight(byte_vals[i]);
 		}
 
 		mem_free(byte_vals);
@@ -2687,6 +2694,7 @@ int LoadLevel(char* filename, void (*cb_fn)(const char*, int, int))
 	PrintDedicatedMessage(TXT_DS_OPENLEVEL, filename);
 
 	RestartLevelMD5();
+	LegacyChecksumRestart();
 
 	ifile = cfopen(filename, "rb");
 	if (!ifile)
@@ -3123,6 +3131,7 @@ int LoadLevel(char* filename, void (*cb_fn)(const char*, int, int))
 				{
 					Ceiling_height = cf_ReadFloat(ifile);
 					AppendToLevelChecksum(Ceiling_height);
+					LegacyChecksumAddCoord(Ceiling_height);
 				}
 				else
 					Ceiling_height = MAX_TERRAIN_HEIGHT;

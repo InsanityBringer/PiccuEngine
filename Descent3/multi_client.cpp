@@ -18,6 +18,7 @@
 
 #include "multi.h"
 #include "multi_client.h"
+#include "multi_legacy.h"
 #include "game.h"
 #include "player.h"
 #include "ddio.h"
@@ -149,9 +150,12 @@ void MultiSendRequestForWorldStates()
 	MultiAddByte(Player_num, data, &count);
 	// Send the digest (checksum) for this level + our salt + the ships
 	// Do level checksum	
-	for (int i = 0; i < 16; i++)
+	if (!MultiServerIsLegacy())
 	{
-		MultiAddByte(NetPlayers[Player_num].digest[i], data, &count);
+		for (int i = 0; i < 16; i++)
+		{
+			MultiAddByte(NetPlayers[Player_num].digest[i], data, &count);
+		}
 	}
 
 	END_DATA(count, data, size);
