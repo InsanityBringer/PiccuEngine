@@ -18,6 +18,7 @@
 
 #include "multi.h"
 #include "multi_server.h"
+#include "multi_legacy.h"
 #include "player.h"
 #include "game.h"
 #include "ddio.h"
@@ -204,6 +205,9 @@ int TryToJoinServer(network_address* addr)
 	return 0;
 }
 
+// What we greet the server with. Client only
+static unsigned int Greeting_id = 0;
+
 // The server says we can join! 
 // Client only
 void MultiDoConnectionAccepted(ubyte* data)
@@ -211,12 +215,17 @@ void MultiDoConnectionAccepted(ubyte* data)
 	int count = 0;
 	ushort server_version;
 
+	// The server sends one of these for each version it speaks, and we take the first that we can use.
+	// This also keeps a server, which is always connected, from acting on one.
+	if (NetPlayers[Player_num].flags & NPF_CONNECTED)
+		return;
+
 	// Skip header
 	SKIP_HEADER(data, &count);
 
 	server_version = MultiGetShort(data, &count);
 
-	if (server_version != MULTI_VERSION)
+	if (!MultiCanJoinVersion(server_version))
 	{
 		mprintf((0, "Client and server code versions don't match.  Do an update!\n"));
 		return;
@@ -225,6 +234,7 @@ void MultiDoConnectionAccepted(ubyte* data)
 	{
 		// Versions match, get info about the game and then connect!
 		mprintf((0, "Client/server versions match.\n"));
+		Netgame.server_version = server_version;
 
 		// Check if we have the mission needed
 		ubyte len = MultiGetByte(data, &count);
@@ -282,7 +292,8 @@ void MultiDoConnectionAccepted(ubyte* data)
 		if (!FindArg("-nosmoothing"))
 			Netgame.flags |= NF_USE_SMOOTHING;
 
-		MultiSendGreetings(secret_code);
+		Greeting_id = secret_code;
+		MultiSendGreetings(Greeting_id);
 	}
 }
 
@@ -320,36 +331,20 @@ void MultiPollForConnectionAccepted()
 
 }
 
-// Gets a new connection to a new client set up
-// This does not mean the client will enter the game, just that the server
-// is successfully talking to the client
+// Tells a new client about the game, using this version of the protocol
+// secret_net_id is what the client will greet us with if it speaks that version
 // Server only
-void MultiSendConnectionAccepted(int slotnum, SOCKET sock, network_address* addr)
+static void MultiSendConnectionAcceptedVersion(int slotnum, int version, unsigned int secret_net_id)
 {
 	ubyte data[MAX_GAME_DATA_SIZE];
 	int count = 0;
 	int size_offset;
 
-	mprintf((0, "Sending connection accepted packet to slot %d!\n", slotnum));
-
-	NetPlayers[slotnum].reliable_socket = sock;
-	memcpy(&NetPlayers[slotnum].addr, addr, sizeof(network_address));
-	NetPlayers[slotnum].flags = NPF_CONNECTED;
-	NetPlayers[slotnum].sequence = NETSEQ_WAITING_FOR_LEVEL;
-	Players[slotnum].flags = 0;
-	Players[slotnum].rank = -1;
-
-	// Adjust port
-	NetPlayers[slotnum].addr.port--;
-
-
-	NetPlayers[slotnum].last_packet_time = timer_GetTime();
-
 	// Tell the new guy about the game in progress
 	size_offset = START_DATA(MP_CONNECTION_ACCEPTED, data, &count);
 
 	// Send server version
-	MultiAddShort(Netgame.server_version, data, &count);
+	MultiAddShort(version, data, &count);
 
 	// Do mission name
 	int len = strlen(Netgame.mission) + 1;
@@ -377,8 +372,7 @@ void MultiSendConnectionAccepted(int slotnum, SOCKET sock, network_address* addr
 	MultiAddByte(Netgame.packets_per_second, data, &count);
 
 	//Send secret code which the client will use to send a non reliable packet
-	NetPlayers[slotnum].secret_net_id = Secret_net_id++;
-	MultiAddUint(NetPlayers[slotnum].secret_net_id, data, &count);
+	MultiAddUint(secret_net_id, data, &count);
 
 
 	// Send netplayer flags (obsoletes the above line of code, left for a while for compatability)
@@ -387,9 +381,40 @@ void MultiSendConnectionAccepted(int slotnum, SOCKET sock, network_address* addr
 	END_DATA(count, data, size_offset);
 
 	// Send it back to the player
-	nw_SendReliable(sock, data, count);
+	nw_SendReliable(NetPlayers[slotnum].reliable_socket, data, count);
 
 	ASSERT(count < MAX_GAME_DATA_SIZE);
+}
+
+// Gets a new connection to a new client set up
+// This does not mean the client will enter the game, just that the server
+// is successfully talking to the client
+// Server only
+void MultiSendConnectionAccepted(int slotnum, SOCKET sock, network_address* addr)
+{
+	mprintf((0, "Sending connection accepted packet to slot %d!\n", slotnum));
+
+	NetPlayers[slotnum].reliable_socket = sock;
+	memcpy(&NetPlayers[slotnum].addr, addr, sizeof(network_address));	// Unreliable packets go to the same port
+	NetPlayers[slotnum].flags = NPF_CONNECTED;
+	NetPlayers[slotnum].sequence = NETSEQ_WAITING_FOR_LEVEL;
+	Players[slotnum].flags = 0;
+	Players[slotnum].rank = -1;
+
+	NetPlayers[slotnum].last_packet_time = timer_GetTime();
+
+	NetPlayers[slotnum].secret_net_id = Secret_net_id++;
+	MultiSendConnectionAcceptedVersion(slotnum, Netgame.server_version, NetPlayers[slotnum].secret_net_id);
+
+	// We can't tell yet which version the client speaks, but it ignores the one that isn't its own.
+	// The id that it greets us with is how we find out.
+	unsigned int legacy_net_id = 0;
+	if (MultiServerAcceptsVersion(MULTI_VERSION_LEGACY))
+	{
+		legacy_net_id = Secret_net_id++;
+		MultiSendConnectionAcceptedVersion(slotnum, MULTI_VERSION_LEGACY, legacy_net_id);
+	}
+	MultiClientConnected(slotnum, legacy_net_id);
 }
 
 #define LEVEL_POLL_TIME	60
@@ -410,6 +435,9 @@ int MultiPollForLevelInfo()
 	Got_level_info = 0;
 	Got_heartbeat = false;
 
+	// Greet the server again with each request, in case the first greeting got lost. The server can't tell our
+	// version without one, and old servers have the wrong port for us until they get it.
+	MultiSendGreetings(Greeting_id);
 	MultiSendReadyForLevel();
 
 	start_time = timer_GetTime();
@@ -423,6 +451,7 @@ int MultiPollForLevelInfo()
 		if (timer_GetTime() - ask_time > 5.0)
 		{
 			ask_time = timer_GetTime();
+			MultiSendGreetings(Greeting_id);
 			MultiSendReadyForLevel();
 		}
 
@@ -552,6 +581,9 @@ void MultiDoLevelInfo(ubyte* data)
 
 	int join_response = MultiGetByte(data, &count);
 
+	if (MultiServerIsLegacy())
+		MultiLegacySetServerChecksum(MultiGetInt(data, &count), ship_index);
+
 	// Get level number
 	Current_mission.cur_level = MultiGetByte(data, &count);
 
@@ -587,6 +619,9 @@ void MultiSendLevelInfo(int slot)
 	else
 		MultiAddByte(JOIN_ANSWER_NOT_SERVER, data, &count);
 
+	if (MultiClientIsLegacy(slot))
+		MultiAddInt(MultiLegacyGetChecksum(Players[slot].ship_index), data, &count);
+
 	// Do level number (of the mission)
 	mprintf((0, "Sending current mission level %d!\n", Current_mission.cur_level));
 	MultiAddByte(Current_mission.cur_level, data, &count);
@@ -597,6 +632,33 @@ void MultiSendLevelInfo(int slot)
 	END_DATA(count, data, size_offset);
 
 	// Send it out
+	nw_SendReliable(NetPlayers[slot].reliable_socket, data, count);
+}
+
+// Server is telling the client about the level, without knowing which version the client speaks
+// The current version finds what it needs, and ignores the rest. A legacy client finds a checksum that doesn't
+// match in the first four bytes, and leaves after telling the player so.
+// Server only
+static void MultiSendLevelInfoUnknownVersion(int slot)
+{
+	ubyte data[MAX_GAME_DATA_SIZE];
+	int count = 0;
+	int size_offset = START_DATA(MP_LEVEL_INFO, data, &count);
+
+	MultiAddByte(Players[slot].start_roomnum != -1 ? JOIN_ANSWER_OK : JOIN_ANSWER_NO_ROOM, data, &count);
+
+	// Make sure that the checksum is wrong
+	ubyte filler = (MultiLegacyGetChecksum(Players[slot].ship_index) >> 24) ^ 0xff;
+
+	MultiAddByte(Current_mission.cur_level, data, &count);
+	MultiAddByte(Netgame.difficulty, data, &count);
+	MultiAddByte(filler, data, &count);
+	MultiAddByte(filler, data, &count);
+	MultiAddByte(Current_mission.cur_level, data, &count);
+	MultiAddByte(Netgame.difficulty, data, &count);
+
+	END_DATA(count, data, size_offset);
+
 	nw_SendReliable(NetPlayers[slot].reliable_socket, data, count);
 }
 
@@ -613,6 +675,12 @@ void MultiDoReadyForLevel(ubyte* data)
 
 	// Get slot number
 	slot = MultiGetByte(data, &count);
+	if (slot >= MAX_NET_PLAYERS)
+		return;
+
+	bool version_known = MultiClientVersionKnown(slot);
+	if (!version_known && !MultiClientGreetingLost(slot))
+		return;		// We don't know what to send it yet. It will ask again.
 
 	// Copy the ship name out 
 	int len = MultiGetByte(data, &count);
@@ -625,7 +693,10 @@ void MultiDoReadyForLevel(ubyte* data)
 
 	PlayerChangeShip(slot, ship_index);
 
-	MultiSendLevelInfo(slot);
+	if (version_known)
+		MultiSendLevelInfo(slot);
+	else
+		MultiSendLevelInfoUnknownVersion(slot);
 	NetPlayers[slot].sequence = NETSEQ_LEVEL_START;
 }
 
@@ -742,14 +813,32 @@ void MultiCloseGame()
 }
 
 
+// Asks a server about its game, once for each version of the protocol that we speak
+// The server only answers the ones that it speaks. If it answers both, the game list keeps one of them
+static void MultiSendGetGameInfo(ubyte type, network_address* addr)
+{
+	const int versions[] = { MULTI_VERSION, MULTI_VERSION_LEGACY };
+
+	for (int version : versions)
+	{
+		if (!MultiCanJoinVersion(version))
+			continue;
+
+		ubyte data[MAX_GAME_DATA_SIZE];
+		int count = 0;
+		int size = START_DATA(type, data, &count);
+		MultiAddFloat(timer_GetTime(), data, &count);
+		MultiAddInt(version, data, &count);
+		END_DATA(count, data, size);
+
+		nw_Send(addr, data, count, 0);
+	}
+}
+
 #define GET_GAME_INFO_TIME	2
 // Fills in the passed in buffers with the info of the games that are on this subnet
 int SearchForLocalGamesTCP(unsigned int ask, ushort port)
 {
-	int count = 0;
-	int size;
-	int tries = 0;
-	ubyte data[MAX_GAME_DATA_SIZE];
 	network_address check_addr, from_addr;
 	check_addr.connection_type = NP_TCP;
 	if (ask)
@@ -757,12 +846,7 @@ int SearchForLocalGamesTCP(unsigned int ask, ushort port)
 		memcpy(&check_addr.address, &ask, 4);
 		check_addr.port = htons(port);
 
-		size = START_DATA(MP_GET_GAME_INFO, data, &count);
-		MultiAddFloat(timer_GetTime(), data, &count);
-		MultiAddInt(MULTI_VERSION, data, &count);
-		END_DATA(count, data, size);
-
-		nw_Send(&check_addr, data, count, 0);
+		MultiSendGetGameInfo(MP_GET_GAME_INFO, &check_addr);
 
 		//Num_network_games_known=0;
 	}
@@ -779,10 +863,6 @@ int SearchForLocalGamesTCP(unsigned int ask, ushort port)
 // Fills in the passed in buffers with the info of the games that are on this subnet
 int SearchForGamesPXO(unsigned int ask, ushort port)
 {
-	int count = 0;
-	int size;
-	int tries = 0;
-	ubyte data[MAX_GAME_DATA_SIZE];
 	network_address check_addr, from_addr;
 	check_addr.connection_type = NP_TCP;
 	if (ask)
@@ -790,12 +870,7 @@ int SearchForGamesPXO(unsigned int ask, ushort port)
 		memcpy(&check_addr.address, &ask, 4);
 		check_addr.port = htons(port);
 
-		size = START_DATA(MP_GET_PXO_GAME_INFO, data, &count);
-		MultiAddFloat(timer_GetTime(), data, &count);
-		MultiAddInt(MULTI_VERSION, data, &count);
-		END_DATA(count, data, size);
-
-		nw_Send(&check_addr, data, count, 0);
+		MultiSendGetGameInfo(MP_GET_PXO_GAME_INFO, &check_addr);
 
 		//Num_network_games_known=0;
 	}
@@ -831,10 +906,6 @@ void UpdateAndPackGameList(void)
 
 int SearchForLocalGamesIPX(network_address* check_addr)
 {
-	int count = 0;
-	int size;
-	int tries = 0;
-	ubyte data[MAX_GAME_DATA_SIZE];
 	network_address from_addr;
 
 	if (check_addr)
@@ -842,12 +913,7 @@ int SearchForLocalGamesIPX(network_address* check_addr)
 		if (check_addr->connection_type != NP_IPX)
 			return 0;
 
-		size = START_DATA(MP_GET_GAME_INFO, data, &count);
-		MultiAddFloat(timer_GetTime(), data, &count);
-		MultiAddInt(MULTI_VERSION, data, &count);
-		END_DATA(count, data, size);
-
-		nw_Send(check_addr, data, count, 0);
+		MultiSendGetGameInfo(MP_GET_GAME_INFO, check_addr);
 
 		//Num_network_games_known=0;
 	}

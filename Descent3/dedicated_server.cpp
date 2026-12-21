@@ -39,6 +39,7 @@ typedef int socklen_t;
 #include "multi_ui.h"
 #include "Mission.h"
 #include "multi_server.h"
+#include "multi_legacy.h"
 #include "Macros.h"
 #include "game.h"
 #include "mem.h"
@@ -117,6 +118,7 @@ cvar_entry CVars[] =
 {"SetLevel",CVAR_TYPE_INT,NULL,-1,-1,CVAR_GAMEINIT | CVAR_GAMEPLAY},//33
 {"SetDifficulty",CVAR_TYPE_INT,NULL,0,4,CVAR_GAMEINIT},//34
 {"MOTD",CVAR_TYPE_STRING,&Multi_message_of_the_day,-1,HUD_MESSAGE_LENGTH * 2,CVAR_GAMEINIT},//35 
+{"AllowLegacyClients",CVAR_TYPE_INT,&Dummy_dedicated_var,0,1,CVAR_GAMEINIT | CVAR_GAMEPLAY},//36
 };
 
 #define CVAR_TIMELIMIT	1
@@ -142,6 +144,7 @@ cvar_entry CVars[] =
 #define CVAR_SETLEVEL		33
 #define CVAR_SETDIFF			34
 #define CVAR_MOTD			35
+#define CVAR_ALLOWLEGACYCLIENTS	36
 
 #define MAX_CVARS	(sizeof(CVars)/sizeof(cvar_entry))
 
@@ -300,6 +303,12 @@ int  LoadServerConfigFile()
 	}
 
 	inf.Close();
+
+	// A settings file can change this as well, so say what it ended up as
+	if (MultiServerAcceptsVersion(MULTI_VERSION_LEGACY))
+		PrintDedicatedMessage("1.4 players can join. The server can't check their levels and ships.\n");
+	else
+		PrintDedicatedMessage("1.4 players can't join.\n");
 
 	if (!RunServerConfigs())
 		return 0;
@@ -492,6 +501,14 @@ void SetCVarInt(int index, int val)
 		Netgame.difficulty = val;
 	}
 	break;
+	case CVAR_ALLOWLEGACYCLIENTS:
+	{
+		// Players that are already in the game stay
+		if (val)
+			Netgame.flags &= ~NF_NO_LEGACY_CLIENTS;
+		else
+			Netgame.flags |= NF_NO_LEGACY_CLIENTS;
+	}break;
 	}
 
 
@@ -820,7 +837,7 @@ void PrintDedicatedMessage(const char* fmt, ...)
 	va_start(args, fmt);
 	Pvsprintf(buf, CON_MAX_STRINGLEN, fmt, args);
 
-	con_Printf(buf);
+	con_Printf("%s", buf);
 	DedicatedSocketputs(buf);
 }
 

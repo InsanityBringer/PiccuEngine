@@ -79,6 +79,7 @@
 #include "osiris_dll.h"
 #include "debuggraph.h"
 #include "multi_dll_mgr.h"
+#include "multi_legacy.h"
 #include "multi_ui.h"
 #include "gamepath.h"
 #include "vclip.h"
@@ -718,6 +719,10 @@ bool LoadAndStartCurrentLevel()
 	//	load the level. if fails, then bail out
 	//ShowProgressScreen (TXT_LOADINGLEVEL);
 	if (!LoadMissionLevel(Current_mission.cur_level))
+		return false;
+
+	//A 1.4 server leaves it to us to check that we have the same level. If not, bail out
+	if (!MultiLegacyCheckLevel())
 		return false;
 
 	AutomapClearVisMap();

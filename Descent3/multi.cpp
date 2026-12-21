@@ -24,6 +24,7 @@
 #include "multi.h"
 #include "multi_client.h"
 #include "multi_server.h"
+#include "multi_legacy.h"
 #include "ddio.h"
 #include "hud.h"
 #include "robotfire.h"
@@ -904,6 +905,16 @@ void MultiDoRequestWorldStates (ubyte *data)
 	// Skip header stuff
 	SKIP_HEADER (data,&count);
 	ubyte slot=MultiGetByte (data,&count);
+	if (slot>=MAX_NET_PLAYERS)
+		return;
+
+	// 1.4 checks its level by itself, and doesn't send a digest
+	if (MultiClientIsLegacy(slot))
+	{
+		if (NetPlayers[slot].flags & NPF_CONNECTED)
+			NetPlayers[slot].sequence=NETSEQ_REQUEST_WORLD;
+		return;
+	}
 
 	ubyte rxdigest[16];
 	for(int i=0;i<16;i++)
@@ -1294,6 +1305,8 @@ void MultiDoEnteringGame (ubyte *data)
 	SKIP_HEADER (data,&count);
 
 	ubyte slot=MultiGetByte (data,&count);
+	if (slot>=MAX_NET_PLAYERS)
+		return;
 
 	if (!(NetPlayers[slot].flags & NPF_CONNECTED))
 	{
@@ -1302,6 +1315,9 @@ void MultiDoEnteringGame (ubyte *data)
 	}
 
 	mprintf ((0,"Client %d (%s) entering game.\n",slot,Players[slot].callsign));
+
+	if (MultiClientIsLegacy(slot))
+		PrintDedicatedMessage ("%s plays with 1.4, so the server can't check their levels and ships.\n",Players[slot].callsign);
 
 	MultiSendPlayerEnteredGame (slot);
 
@@ -1488,19 +1504,23 @@ void MultiDoDoneObjects (ubyte *data)
 
 	// Skip header stuff
 	SKIP_HEADER (data,&count);
-	// Get the salt.
-	MD5 *playermd5 = Level_md5->Clone();
-	// Get the salt value from the server.
-	int salt = MultiGetInt (data,&count);
-	// process the salt through the md5
-	playermd5->MD5Update(salt);
-	// process the ships through the md5
-	for (int i=0;i<MAX_SHIPS;i++)
-		if (Ships[i].used)
-			MultiProcessShipChecksum(playermd5,i);
-	// save the digest value to send to the server
-	playermd5->MD5Final(NetPlayers[Player_num].digest);
-	MD5::Destroy(playermd5);
+	// 1.4 servers don't send a salt, as they don't check a digest
+	if (!MultiServerIsLegacy())
+	{
+		// Get the salt.
+		MD5 *playermd5 = Level_md5->Clone();
+		// Get the salt value from the server.
+		int salt = MultiGetInt (data,&count);
+		// process the salt through the md5
+		playermd5->MD5Update(salt);
+		// process the ships through the md5
+		for (int i=0;i<MAX_SHIPS;i++)
+			if (Ships[i].used)
+				MultiProcessShipChecksum(playermd5,i);
+		// save the digest value to send to the server
+		playermd5->MD5Final(NetPlayers[Player_num].digest);
+		MD5::Destroy(playermd5);
+	}
 
 	NetPlayers[Player_num].sequence=NETSEQ_REQUEST_WORLD;
 
@@ -2484,7 +2504,7 @@ void MultiDoGetGameInfo (ubyte *data,network_address *from_addr)
 	ping_time=MultiGetFloat(data,&count);
 	int version=MultiGetInt (data,&count);
 
-	if (version!=MULTI_VERSION)
+	if (!MultiServerAcceptsVersion(version))
 		return;		// Versions don't match, so just return
 
 
@@ -2584,7 +2604,7 @@ void MultiDoGetPXOGameInfo (ubyte *data,network_address *from_addr)
 	ping_time=MultiGetFloat(data,&count);
 	int version=MultiGetInt (data,&count);
 
-	if (version!=MULTI_VERSION)
+	if (!MultiServerAcceptsVersion(version))
 		return;		// Versions don't match, so just return
 
 
@@ -6662,7 +6682,7 @@ void MultiDoGreetings (ubyte *data,network_address *addr)
 	for (i = 0; i < MAX_NET_PLAYERS; i++ ) 
 	{
 		//mprintf((0,"Netplayer[%d] has an id of %d\n",i,NetPlayers[i].secret_net_id));
-		if(NetPlayers[i].secret_net_id==id)
+		if((NetPlayers[i].flags & NPF_CONNECTED) && i!=Player_num && MultiClientGreeted(i,id))
 		{
 			//Get the address
 			memcpy(&NetPlayers[i].addr,addr,sizeof(network_address));
@@ -9303,17 +9323,17 @@ void MultiProcessBigData(ubyte *buf, int len,network_address *from_addr)
 			//This is to prevent clients who have disconnected on the client side
 			//but not the server side from being credited with a recent packet 
 			//just because they are looking for a game
-			if( (buf[0]!=MP_GET_PXO_GAME_INFO) && (buf[0]!=MP_GET_GAME_INFO) )
+			if( (buf[0]!=MP_GET_PXO_GAME_INFO) && (buf[0]!=MP_GET_GAME_INFO) && (buf[0]!=MP_ASK_TO_JOIN) )
 			{
 				NetPlayers[slot].last_packet_time=timer_GetTime ();
 			}
 			else
 			{
-				//Someone who we think is still connected is looking for game info!
+				//Someone who we think is still connected is looking for game info, or wants to join!
 				//We aren't going to process this packet because otherwise they
 				//might try to join which wouldn't work and they would be credited
 				//with sending a packet and the server wouldn't disconnect them.
-				mprintf((0,"Ignoring game info request from a currently connected user (%s)\n",Players[slot].callsign));
+				mprintf((0,"Ignoring game info or join request from a currently connected user (%s)\n",Players[slot].callsign));
 				return;
 			}
 		}

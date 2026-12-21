@@ -837,6 +837,7 @@ void MultiDoConfigLoad(void)
 #define RAND_POWERUP_ID		26
 #define PS_MODE_HS_ID		27
 #define MLOOK_HS_ID			28
+#define LEGACY_HS_ID			29
 #define DIFF_LIST_ID			30
 #define SHIP_ALLOW_HS_ID	0xdd
 
@@ -998,6 +999,15 @@ void MultiGameOptionsMenu(int alloptions)
 	UITextItem mouselookers_unsel_off(str, UICOL_HOTSPOT_LO);
 	UITextItem mouselookers_unsel_on(str, UICOL_HOTSPOT_HI);
 
+	const char* allow_legacy = "Allow 1.4 players";
+	sprintf(str, "%c %s", CHAR_CHECKBOX_ON, allow_legacy);
+	UITextItem legacy_sel_off(str, UICOL_HOTSPOT_LO);
+	UITextItem legacy_sel_on(str, UICOL_HOTSPOT_HI);
+
+	sprintf(str, "%c %s", CHAR_CHECKBOX_OFF, allow_legacy);
+	UITextItem legacy_unsel_off(str, UICOL_HOTSPOT_LO);
+	UITextItem legacy_unsel_on(str, UICOL_HOTSPOT_HI);
+
 
 	int cs_y;
 	int pp_y;
@@ -1006,12 +1016,14 @@ void MultiGameOptionsMenu(int alloptions)
 	UIHotspot acc_weap_hs;
 	UIHotspot powerup_hs;
 	UIHotspot mlook_hs;
+	UIHotspot legacy_hs;
 	UIHotspot bright_players_hs;
 
 	int rotvely;
 	int acc_weap_y;
 	int powerup_y;
 	int mlook_y;
+	int legacy_y;
 	int bright_players_y;
 	int diff_y;
 
@@ -1126,6 +1138,17 @@ void MultiGameOptionsMenu(int alloptions)
 		mlook_hs.Create(&main_wnd, MLOOK_HS_ID, KEY_B, &mouselookers_unsel_off, &mouselookers_unsel_on, MULTI_OPT_TOGGLES_COL2_X, cury, 180, 30, UIF_FIT);
 	}
 	mlook_y = cury;
+	cury += 20;
+
+	if (!(Netgame.flags & NF_NO_LEGACY_CLIENTS))
+	{
+		legacy_hs.Create(&main_wnd, LEGACY_HS_ID, 0, &legacy_sel_off, &legacy_sel_on, MULTI_OPT_TOGGLES_COL2_X, cury, 180, 30, UIF_FIT);
+	}
+	else
+	{
+		legacy_hs.Create(&main_wnd, LEGACY_HS_ID, 0, &legacy_unsel_off, &legacy_unsel_on, MULTI_OPT_TOGGLES_COL2_X, cury, 180, 30, UIF_FIT);
+	}
+	legacy_y = cury;
 	cury += 20;
 
 	//Difficulty Listbox & title
@@ -1355,6 +1378,21 @@ void MultiGameOptionsMenu(int alloptions)
 			{
 				mlook_hs.Create(&main_wnd, MLOOK_HS_ID, KEY_B, &mouselookers_sel_off, &mouselookers_sel_on, MULTI_OPT_TOGGLES_COL2_X, mlook_y, 180, 30, UIF_FIT);
 				Netgame.flags |= NF_ALLOW_MLOOK;
+			}
+		}
+		else if (res == LEGACY_HS_ID)
+		{
+			legacy_hs.Destroy();
+
+			if (!(Netgame.flags & NF_NO_LEGACY_CLIENTS))
+			{
+				legacy_hs.Create(&main_wnd, LEGACY_HS_ID, 0, &legacy_unsel_off, &legacy_unsel_on, MULTI_OPT_TOGGLES_COL2_X, legacy_y, 180, 30, UIF_FIT);
+				Netgame.flags |= NF_NO_LEGACY_CLIENTS;
+			}
+			else
+			{
+				legacy_hs.Create(&main_wnd, LEGACY_HS_ID, 0, &legacy_sel_off, &legacy_sel_on, MULTI_OPT_TOGGLES_COL2_X, legacy_y, 180, 30, UIF_FIT);
+				Netgame.flags &= ~NF_NO_LEGACY_CLIENTS;
 			}
 		}
 		else if (res == return_id)
